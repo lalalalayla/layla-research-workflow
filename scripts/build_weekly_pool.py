@@ -17,7 +17,8 @@ from config import (
     THEMES,
     TOP_READ,
 )
-from fetch_arxiv import fetch_recent_papers
+import fetch_arxiv
+from fetch_arxiv import FetchError, fetch_recent_papers
 
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT_ROOT = Path(os.environ.get("RESEARCH_OUTPUT_ROOT", str(ROOT)))
@@ -104,8 +105,53 @@ def iso_week_str(d: date) -> str:
     return f"{iso[0]}-W{iso[1]:02d}"
 
 
+def _write_failure(week: str, today: date, message: str) -> None:
+    """抓取失败时也留下记录，让工作流能提交并通知，而不是静默失败。"""
+    INBOX.mkdir(parents=True, exist_ok=True)
+    filename = INBOX / f"每周论文候选池_{week}.md"
+    filename.write_text(
+        "\n".join(
+            [
+                "# 每周论文候选池",
+                "",
+                f"> 周期：{week}",
+                f"> 生成时间：{today.isoformat()}",
+                "",
+                "## 抓取失败",
+                "",
+                f"- 原因：{message}",
+                "- 建议：到 GitHub Actions 页面手动重跑 workflow，或在本机运行",
+                "  `python3 scripts/build_weekly_pool.py`。",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    summary_file = INBOX / f"候选池摘要_{week}.md"
+    summary_file.write_text(
+        "\n".join(
+            [
+                f"# 本周论文候选池 {week}",
+                "",
+                "抓取失败，本次没有候选论文。",
+                "",
+                f"- 原因：{message}",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    print(f"抓取失败：{message}")
+
+
 def build():
-    papers = fetch_recent_papers()
+    today = date.today()
+    week = iso_week_str(today)
+    try:
+        papers = fetch_recent_papers()
+    except FetchError as exc:
+        _write_failure(week, today, str(exc))
+        return []
     seen = load_seen()
 
     new_papers = []
@@ -132,8 +178,6 @@ def build():
     for i, p in enumerate(pool):
         p["status"] = "Read" if i < TOP_READ else "Maybe"
 
-    today = date.today()
-    week = iso_week_str(today)
     filename = INBOX / f"每周论文候选池_{week}.md"
     INBOX.mkdir(parents=True, exist_ok=True)
 
@@ -142,6 +186,8 @@ def build():
         "",
         f"> 周期：{week}（最近 7 天 arXiv 新投稿，关键词自动打分）",
         f"> 生成时间：{today.isoformat()}",
+        f"> 数据来源：{fetch_arxiv.LAST_SOURCE.upper()}"
+        "（API=官方接口，RSS=被限流时的兜底公告）",
         "> 使用方式：每天扫读，每周选 2-3 篇进入 Gemini Notebook 精读。",
         "",
         "## 候选论文",
