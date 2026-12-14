@@ -100,7 +100,11 @@ def _atom_to_papers(xml_bytes: bytes):
                     for a in entry.findall(f"{{{ATOM_NS}}}author")
                 ],
                 "pdf_link": pdf_link,
-                "categories": [c.text for c in entry.findall(f"{{{ARXIV_NS}}}category")],
+                "categories": [
+                    c.get("term")
+                    for c in entry.findall(f"{{{ATOM_NS}}}category")
+                    if c.get("term")
+                ],
             }
         )
     return papers

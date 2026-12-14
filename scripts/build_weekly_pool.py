@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
-"""生成每周论文候选池：抓取 -> 打分 -> 去重 -> 输出 Markdown。"""
+"""生成每周论文候选池：抓取 -> 打分 -> 去重 -> 摘要 -> 输出 Markdown。"""
 
 import json
 import os
 import re
+import urllib.error
+import urllib.request
 from datetime import date
 from pathlib import Path
 
@@ -25,6 +27,11 @@ OUTPUT_ROOT = Path(os.environ.get("RESEARCH_OUTPUT_ROOT", str(ROOT)))
 INBOX = OUTPUT_ROOT / "00_inbox_临时收件箱"
 STATE_DIR = OUTPUT_ROOT / ".state"
 
+# 可选：配置后为入池论文生成中文一句话摘要与推荐理由（OpenAI 兼容接口）
+LLM_API_KEY = os.environ.get("LLM_API_KEY", "").strip()
+LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "https://api.deepseek.com/v1").rstrip("/")
+LLM_MODEL = os.environ.get("LLM_MODEL", "deepseek-chat")
+
 
 def _lower(text):
     return (text or "").lower()
@@ -43,6 +50,13 @@ def _unique_keep_order(items):
             seen.add(item)
             result.append(item)
     return result
+
+
+def _clip(text, limit):
+    text = re.sub(r"\s+", " ", text or "").strip()
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
 
 
 def score_paper(paper: dict) -> None:
@@ -105,6 +119,73 @@ def iso_week_str(d: date) -> str:
     return f"{iso[0]}-W{iso[1]:02d}"
 
 
+def _extract_json_array(text: str):
+    """从模型输出中抽取 JSON 数组。"""
+    start = text.find("[")
+    end = text.rfind("]")
+    if start == -1 or end == -1 or end <= start:
+        return []
+    try:
+        data = json.loads(text[start : end + 1])
+    except json.JSONDecodeError:
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _llm_summaries(pool):
+    """可选：调用 LLM 为候选池生成中文速读。未配置或失败返回 {}。"""
+    if not LLM_API_KEY or not pool:
+        return {}
+    items = [
+        {
+            "id": p["arxiv_id"],
+            "title": p["title"],
+            "abstract": _clip(p["summary"], 1200),
+        }
+        for p in pool
+    ]
+    system = (
+        "你是能源系统与机器学习交叉领域的研究助理。"
+        "根据论文标题与摘要，用中文为每篇论文写两项内容：\n"
+        "1) zh_summary：1-2 句，说明它解决什么问题、方法是什么、主要结论是什么，必须忠实原文，不得编造；\n"
+        "2) why_read：1 句，说明它对「能源 + AI（预测 / 优化 / 电网 / 电力市场）」研究者的价值。\n"
+        "只输出 JSON 数组，不要输出其他文字。格式："
+        '[{"id":"...","zh_summary":"...","why_read":"..."}]'
+    )
+    payload = json.dumps(
+        {
+            "model": LLM_MODEL,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": json.dumps(items, ensure_ascii=False)},
+            ],
+            "temperature": 0.2,
+            "stream": False,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        f"{LLM_BASE_URL}/chat/completions",
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {LLM_API_KEY}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        content = data["choices"][0]["message"]["content"]
+    except (urllib.error.URLError, urllib.error.HTTPError, KeyError, IndexError) as exc:
+        print(f"LLM 摘要失败（跳过，不影响候选池）：{exc}")
+        return {}
+    result = {}
+    for item in _extract_json_array(content):
+        if isinstance(item, dict) and item.get("id"):
+            result[item["id"]] = item
+    print(f"LLM 中文摘要：{len(result)}/{len(pool)} 篇")
+    return result
+
+
 def _write_failure(week: str, today: date, message: str) -> None:
     """抓取失败时也留下记录，让工作流能提交并通知，而不是静默失败。"""
     INBOX.mkdir(parents=True, exist_ok=True)
@@ -161,16 +242,13 @@ def build():
         score_paper(p)
         new_papers.append(p)
 
-    pool = sorted(
-        [
-            p
-            for p in new_papers
-            if p["score"] >= MIN_SCORE
-            and (p["domain_hits"] or p["score"] >= STRONG_METHOD_SCORE)
-        ],
-        key=lambda p: p["score"],
-        reverse=True,
-    )[:MAX_POOL]
+    eligible = [
+        p
+        for p in new_papers
+        if p["score"] >= MIN_SCORE
+        and (p["domain_hits"] or p["score"] >= STRONG_METHOD_SCORE)
+    ]
+    pool = sorted(eligible, key=lambda p: p["score"], reverse=True)[:MAX_POOL]
     for i, p in enumerate(pool):
         p["status"] = "Read" if i < TOP_READ else "Maybe"
 
@@ -178,6 +256,22 @@ def build():
     # 未入池（低于门槛或被 Top 20 截掉）的下次仍在窗口内时会重新参与打分
     seen.update(p["arxiv_id"] for p in pool)
     save_seen(seen)
+
+    llm = _llm_summaries(pool)
+
+    # 本周关键词热榜（来自入池论文的命中词）
+    kw_counts = {}
+    for p in pool:
+        for kw in p["matched"]:
+            if kw.startswith("neg:"):
+                continue
+            kw_counts[kw] = kw_counts.get(kw, 0) + 1
+    hot = sorted(kw_counts.items(), key=lambda kv: kv[1], reverse=True)[:10]
+    hot_text = "、".join(f"{k}({v})" for k, v in hot) or "无"
+
+    def one_liner(p):
+        item = llm.get(p["arxiv_id"], {})
+        return item.get("zh_summary") or _clip(p["summary"], 110) or "—"
 
     filename = INBOX / f"每周论文候选池_{week}.md"
     INBOX.mkdir(parents=True, exist_ok=True)
@@ -191,25 +285,59 @@ def build():
         "（API=官方接口，RSS=被限流时的兜底公告）",
         "> 使用方式：每天扫读，每周选 2-3 篇进入 Gemini Notebook 精读。",
         "",
-        "## 候选论文",
+        "## 本周概览",
         "",
-        "| 状态 | 标题 | 来源 | 年份 | 链接 | 为什么值得看 | 初步判断 |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        f"- 抓取并打分：{len(papers)} 篇（7 天窗口）",
+        f"- 其中新论文（未在往期候选池出现）：{len(new_papers)} 篇",
+        f"- 通过门槛：{len(eligible)} 篇 → 取 Top {MAX_POOL} 入池（前 {min(TOP_READ, len(pool))} 篇标 Read）",
+        f"- 关键词热榜：{hot_text}",
+        "",
+        "## 候选论文速览",
+        "",
+        "| # | 状态 | 标题 | 年份 | 得分 | 一句话摘要 |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
-    for p in pool:
-        year = p["published"][:4]
-        why = "、".join(p["matched"][:6]) or "关键词匹配"
+    for i, p in enumerate(pool, 1):
         link = f"https://arxiv.org/abs/{p['arxiv_id']}"
-        authors = "、".join(p["authors"][:2]) + (" 等" if len(p["authors"]) > 2 else "")
         title_link = f"[{p['title']}]({link})"
         lines.append(
-            f"| {p['status']} | {title_link} | arXiv | {year} | [链接]({link}) | {why} | 得分 {p['score']}；{authors} |"
+            f"| {i} | {p['status']} | {title_link} | {p['published'][:4]} | "
+            f"{p['score']} | {one_liner(p)} |"
         )
     if not pool:
-        lines.append("| - | 本周没有新命中关键词的论文 | - | - | - | - | - |")
+        lines.append("| - | - | 本周没有新命中关键词的论文 | - | - | - |")
+
+    lines += ["", "## 候选论文详情", ""]
+    if pool:
+        for i, p in enumerate(pool, 1):
+            link = f"https://arxiv.org/abs/{p['arxiv_id']}"
+            pdf = p.get("pdf_link") or f"https://arxiv.org/pdf/{p['arxiv_id']}"
+            authors = "、".join(p["authors"][:5]) + (
+                " 等" if len(p["authors"]) > 5 else ""
+            )
+            cats = "、".join(p.get("categories") or [])
+            matched = "、".join(p["matched"][:8]) or "无"
+            item = llm.get(p["arxiv_id"], {})
+            lines += [
+                f"### {i}. [{p['status']}] {p['title']}",
+                "",
+                f"- **链接**：{link} ｜ **PDF**：{pdf}",
+                f"- **发布时间**：{p['published']} ｜ **分类**：{cats or '—'}",
+                f"- **作者**：{authors or '—'}",
+                f"- **得分**：{p['score']}（命中：{matched}）",
+            ]
+            if item.get("zh_summary"):
+                lines.append(f"- **中文速读**：{item['zh_summary']}")
+            if item.get("why_read"):
+                lines.append(f"- **为什么值得读**：{item['why_read']}")
+            lines += [
+                f"- **原文摘要**：{_clip(p['summary'], 900)}",
+                "",
+            ]
+    else:
+        lines += ["本周没有新命中关键词的论文。", ""]
 
     lines += [
-        "",
         "## 本周不读但保留",
         "",
         "- （手动补充）",
@@ -221,16 +349,59 @@ def build():
     ]
     filename.write_text("\n".join(lines), encoding="utf-8")
 
+    # 落盘一份 JSON 状态，方便后续脚本复用（本地 LLM、知识库等）
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    records = []
+    for p in pool:
+        item = llm.get(p["arxiv_id"], {})
+        records.append(
+            {
+                "arxiv_id": p["arxiv_id"],
+                "title": p["title"],
+                "published": p["published"],
+                "authors": p["authors"],
+                "categories": p.get("categories") or [],
+                "score": p["score"],
+                "matched": p["matched"],
+                "status": p["status"],
+                "url": f"https://arxiv.org/abs/{p['arxiv_id']}",
+                "pdf": p.get("pdf_link") or f"https://arxiv.org/pdf/{p['arxiv_id']}",
+                "abstract": p["summary"],
+                "zh_summary": item.get("zh_summary", ""),
+                "why_read": item.get("why_read", ""),
+            }
+        )
+    (STATE_DIR / "last_pool.json").write_text(
+        json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
     # 摘要文件：给 GitHub Issue 用
-    summary = [f"# 本周论文候选池 {week}", "", f"共 {len(pool)} 篇命中，Top {min(TOP_READ, len(pool))} 为 Read。", ""]
+    summary = [
+        f"# 本周论文候选池 {week}",
+        "",
+        f"抓取并打分 {len(papers)} 篇，通过门槛 {len(eligible)} 篇，"
+        f"取 Top {len(pool)}（前 {min(TOP_READ, len(pool))} 篇标 Read）。",
+        "",
+    ]
     for p in pool[:10]:
-        summary.append(f"- {p['status']} [{p['title']}](https://arxiv.org/abs/{p['arxiv_id']}) — 得分 {p['score']}")
+        summary.append(
+            f"- **{p['status']}** [{p['title']}](https://arxiv.org/abs/{p['arxiv_id']})"
+            f" — 得分 {p['score']}"
+        )
+        item = llm.get(p["arxiv_id"], {})
+        if item.get("zh_summary"):
+            summary.append(f"  - {item['zh_summary']}")
+        else:
+            summary.append(f"  - {_clip(p['summary'], 140)}")
     summary.append("")
     summary.append(f"完整列表见 `00_inbox_临时收件箱/{filename.name}`")
     summary_file = INBOX / f"候选池摘要_{week}.md"
-    summary_file.write_text("\n".join(summary), encoding="utf-8")
+    summary_file.write_text("\n".join(summary) + "\n", encoding="utf-8")
 
-    print(f"抓取 {len(papers)} 篇，新论文 {len(new_papers)} 篇，候选池 {len(pool)} 篇")
+    print(
+        f"抓取 {len(papers)} 篇，新论文 {len(new_papers)} 篇，"
+        f"通过门槛 {len(eligible)} 篇，候选池 {len(pool)} 篇"
+    )
     print(f"候选池文件：{filename}")
     return pool
 

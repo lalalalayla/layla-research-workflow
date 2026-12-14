@@ -6,7 +6,7 @@ Layla 个人研究工作流的**代码仓库**：arXiv 抓取候选池、Gmail a
 
 ## 目录
 
-- `scripts/build_weekly_pool.py`：抓 arXiv 最近 7 天新投稿，关键词打分 + 去重，生成每周候选池。
+- `scripts/build_weekly_pool.py`：抓 arXiv 最近 7 天新投稿，关键词打分 + 去重 + 摘要（概览统计、一句话摘要、逐篇原文摘要、作者/分类/PDF 链接），生成每周候选池。若配置 Secrets 里的 `LLM_API_KEY`（默认 DeepSeek OpenAI 兼容接口，模型 `deepseek-chat`），会自动补充中文速读与推荐理由；未配置则只输出英文原文摘要。
 - `scripts/build_model_radar.py`：扫描 Hugging Face 模型库（时序任务最新/最热门 + 全站趋势），生成 `模型雷达_YYYY-WW.md`，补上模型发布渠道。
 - `scripts/fetch_email_digest.py`：通过 Gmail IMAP 抓取 Scholar Alerts / 行业 newsletter，生成邮件摘要。
 - `scripts/build_monthly_review.py`：生成月度研究简报草稿。

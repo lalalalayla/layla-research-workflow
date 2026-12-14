@@ -31,6 +31,7 @@ jobs:
       - name: Generate weekly candidate pool
         env:
           RESEARCH_OUTPUT_ROOT: ${{ github.workspace }}/output
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
         run: python3 scripts/build_weekly_pool.py
 
       - name: Generate HF model radar
