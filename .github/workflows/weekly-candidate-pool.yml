@@ -33,6 +33,11 @@ jobs:
           RESEARCH_OUTPUT_ROOT: ${{ github.workspace }}/output
         run: python3 scripts/build_weekly_pool.py
 
+      - name: Generate HF model radar
+        env:
+          RESEARCH_OUTPUT_ROOT: ${{ github.workspace }}/output
+        run: python3 scripts/build_model_radar.py
+
       - name: Commit and push outputs
         env:
           TOKEN: ${{ secrets.OUTPUT_REPO_TOKEN }}
@@ -51,3 +56,11 @@ jobs:
           SUMMARY=$(ls output/00_inbox_临时收件箱/候选池摘要_*.md | tail -n 1)
           gh issue create --repo lalalalayla/layla-research-output \
             --title "本周论文候选池 $(date +%Y-W%V)" --body-file "$SUMMARY"
+
+      - name: Create model radar issue
+        env:
+          GH_TOKEN: ${{ secrets.OUTPUT_REPO_TOKEN }}
+        run: |
+          SUMMARY=$(ls output/00_inbox_临时收件箱/模型雷达摘要_*.md | tail -n 1)
+          gh issue create --repo lalalalayla/layla-research-output \
+            --title "HF 模型雷达 $(date +%Y-W%V)" --body-file "$SUMMARY"

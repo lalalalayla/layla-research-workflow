@@ -25,7 +25,6 @@ DOMAIN_KEYWORDS = [
     "renewable energy",
     "carbon emissions",
     "urban energy",
-    "transportation energy",
     "demand response",
     "grid optimization",
     "energy transition",
@@ -33,7 +32,6 @@ DOMAIN_KEYWORDS = [
     "wind power",
     "solar energy",
     "battery storage",
-    "electric vehicle",
     "smart grid",
     "microgrid",
     "energy market",
@@ -79,7 +77,6 @@ THEMES = [
     ("energy", "spatiotemporal"),
     ("energy", "foundation model"),
     ("urban", "energy"),
-    ("transportation", "energy"),
 ]
 
 # 负向关键词：命中标题或摘要则减分
