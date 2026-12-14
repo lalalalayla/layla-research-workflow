@@ -13,8 +13,8 @@ CATEGORIES = [
 # 抓取最近多少天
 DAYS_BACK = 7
 
-# 单次抓取最大条数
-MAX_RESULTS = 800
+# 抓取安全上限（防止异常翻页）；正常会按日期滚动翻页直到覆盖 DAYS_BACK 天
+MAX_RESULTS = 4000
 
 # 领域关键词（命中标题权重 3，命中摘要权重 1）
 DOMAIN_KEYWORDS = [

@@ -161,10 +161,6 @@ def build():
         score_paper(p)
         new_papers.append(p)
 
-    # 全部加入 seen，避免下周重复出现
-    seen.update(p["arxiv_id"] for p in papers)
-    save_seen(seen)
-
     pool = sorted(
         [
             p
@@ -177,6 +173,11 @@ def build():
     )[:MAX_POOL]
     for i, p in enumerate(pool):
         p["status"] = "Read" if i < TOP_READ else "Maybe"
+
+    # 只有进入候选池的论文才标记「已见」；
+    # 未入池（低于门槛或被 Top 20 截掉）的下次仍在窗口内时会重新参与打分
+    seen.update(p["arxiv_id"] for p in pool)
+    save_seen(seen)
 
     filename = INBOX / f"每周论文候选池_{week}.md"
     INBOX.mkdir(parents=True, exist_ok=True)

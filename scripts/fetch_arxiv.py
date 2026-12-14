@@ -140,7 +140,13 @@ def _rss_to_papers(xml_bytes: bytes):
 
 
 def _fetch_from_api():
+    """按提交时间倒序翻页，直到覆盖 DAYS_BACK 天（或到安全上限）。
+
+    不再按固定条数截断：只要最后一条还落在窗口内就继续翻页，
+    保证「先抓全 → 再全部打分」，而不是只给最新一小部分打分。
+    """
     search_query = " OR ".join(f"cat:{c}" for c in CATEGORIES)
+    cutoff_date = _cutoff().strftime("%Y-%m-%d")
     papers = []
     start = 0
     while start < MAX_RESULTS:
@@ -159,6 +165,9 @@ def _fetch_from_api():
         if not batch:
             break
         papers.extend(batch)
+        # 本批最后一条（最旧）已经早于窗口起点 → 已覆盖整个窗口，可以停
+        if batch[-1]["published"] < cutoff_date:
+            break
         start += size
         if len(batch) < size:
             break
